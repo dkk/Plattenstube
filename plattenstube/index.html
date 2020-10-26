@@ -1496,10 +1496,9 @@ function nicheClip(fn){ // draw only what shows through the niche's opening in t
   fn(); ctx.restore();
 }
 function drawNiche(){ nicheClip(drawNicheInside); }
-function drawNicheInside(){ // on the seat: a long blue cushion, two small ones, and the row of books at the far end
+function drawNicheInside(){ // on the seat: a long blue cushion, a striped one, and the row of books at the far end
   const { x, y, w, d, h } = NICHE, PLY = WOOD;
   box(x+0.5, y+1, h, w-1, d-2, 2.2, [52,96,140], {top:1.08});               // long blue cushion filling the seat
-  box(x+1, y+d-9, h+2.2, 6, 5, 2.4, [120,150,90], {top:1.1});               // a small green cushion at the far end
   box(x+2, y+11.5, h+2.2, 8, 4, 3.5, [226,222,210], {top:1.1});             // a striped cushion propped against the books: her backrest
   for (let k = 0; k < 4; k++) box(x+2, y+12+k*0.9, h+5.7, 8, 0.4, 0.3, [150,150,160]);
   box(-1, y-1, h-1.5, 1, d+2, 1.5, PLY, {top:1.05});                        // the sill's lip at the front edge
