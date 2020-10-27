@@ -106,7 +106,7 @@ body:not(.owner) .search,body:not(.owner) .album .x,body:not(.owner) #share,body
 <header>
   <h1>PLATTENSTUBE</h1>
   <div class="search">
-    <input id="q" type="search" placeholder="Search album or artist… e.g. Kind of Blue Miles Davis" autocomplete="off">
+    <input id="q" type="search" placeholder="Search album or artist, or paste a Spotify album link / id" autocomplete="off">
     <div class="results" id="results"></div>
   </div>
 </header>
@@ -155,7 +155,11 @@ body:not(.owner) .search,body:not(.owner) .album .x,body:not(.owner) #share,body
 /* ---------- data ---------- */
 const COLS = 5, ROWS = 3, PER = 7, SLOTS = COLS*ROWS*PER; // 105 records
 let albums = [];
-try { albums = JSON.parse(localStorage.getItem('plattenstube') || '[]'); } catch (e) { albums = []; }
+/* era: 'now' (the room today) or 'past' (his room as a teenager, reached through the wall clock); each era has its own cabinet */
+let era = 'now', look = 'now';                                                     // look: which room is drawn (flickers between the two while time spins)
+const STORE = { now: 'plattenstube', past: 'plattenstube.vintage' }, COLLECTION_FILE = { now: 'collection.json', past: 'collection-vintage.json' };
+function readStore(e){ try { return JSON.parse(localStorage.getItem(STORE[e]) || '[]'); } catch (err) { return []; } }
+albums = readStore('now');
 function sortKey(a){ return (a.artist || '').toLowerCase().replace(/^(the|die|der|das|les|los|las|el|la)\s+/, ''); }
 function sortAlbums(){ albums.sort((a, b) => sortKey(a).localeCompare(sortKey(b), 'de') || (a.year || '').localeCompare(b.year || '') || a.title.localeCompare(b.title, 'de')); }
 /* guest view: open plattenstube.html?guest (or #guest) to see the page exactly as invited people see it; your own cabinet is left untouched */
@@ -165,7 +169,7 @@ try { // ?guest in the address → guest view; it only survives the Spotify logi
   else if (!/[?&]code=/.test(location.search)) sessionStorage.removeItem('plattenstube.guest');
   guestView = sessionStorage.getItem('plattenstube.guest') === '1';
 } catch (e) {}
-function save(){ if (guestView) return; try { localStorage.setItem('plattenstube', JSON.stringify(albums)); } catch (e) {} }
+function save(){ if (guestView) return; try { localStorage.setItem(STORE[era], JSON.stringify(albums)); } catch (e) {} }
 
 const imgCache = {};
 function coverImage(a){
@@ -270,9 +274,9 @@ async function runPendingImport(){
   setStatus(`Added ${added} record${added === 1 ? '' : 's'} from the link` + (failed ? ` (${failed} could not be found)` : '') + (albums.length >= SLOTS ? '; the cabinet is full now.' : '.'));
 }
 async function loadSharedCollection(){ // the cabinet comes from collection.json next to this page: the owner's records with title, artist, cover and all
-  let list = null;
-  try { const r = await fetch('collection.json', { cache: 'no-store' }); if (r.ok) { const d = await r.json(); list = Array.isArray(d) ? d : (d.albums || d.ids); } } catch (e) {}
-  if (!list) return;                                                                // offline or not published: keep what we had
+  let list = null; const forEra = era;
+  try { const r = await fetch(COLLECTION_FILE[forEra], { cache: 'no-store' }); if (r.ok) { const d = await r.json(); list = Array.isArray(d) ? d : (d.albums || d.ids); } } catch (e) {}
+  if (!list || era !== forEra) return;                                              // offline or not published: keep what we had (and if time moved on meanwhile, this list belongs to the other room)
   const have = Object.fromEntries(albums.map(a => [a.id, a]));
   const seen = new Set(); albums = [];
   for (const e of list) {
@@ -296,8 +300,8 @@ async function ensureAlbum(a){ // a record with only an id, or one added from a 
 document.getElementById('export').onclick = () => { // owner: download collection.json for the server
   const albumsOut = albums.map(({ id, uri, title, artist, cover, year, tracks }) => ({ id, uri, title, artist, cover, year, tracks }));   // everything the room needs, so guests never have to ask Spotify for it
   const blob = new Blob([JSON.stringify({ albums: albumsOut })], { type: 'application/json' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'collection.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  setStatus('collection.json saved — upload it next to plattenstube.html and guests will see this collection.');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = COLLECTION_FILE[era]; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);   // in the past: collection-vintage.json
+  setStatus(COLLECTION_FILE[era] + ' saved — upload it next to index.html and guests will see this collection.');
 };
 document.getElementById('share').onclick = () => {
   const link = collectionLink(), btn = document.getElementById('share');
@@ -334,6 +338,7 @@ async function api(path, opts = {}){
     r = await fetch('https://api.spotify.com/v1' + path, { ...opts, headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json', ...(opts.headers||{}) } });
   }
   if (r.status === 204) return null;
+  if (r.status === 429) throw new Error(`Spotify is rate-limiting this app, try again in ${parseInt(r.headers.get('Retry-After') || '30', 10) || 30} s`);
   const d = await r.json().catch(() => null);
   if (!r.ok) throw new Error(((d && d.error && d.error.message) || ('HTTP ' + r.status)) + ' – ' + path.split('?')[0]);   // which endpoint, for the error box
   return d;
@@ -357,7 +362,7 @@ async function updateAuthUI(){
 document.getElementById('connect').onclick = login;
 function finishLogout(){ auth = null; me = null; saveAuth(); updateAuthUI(); if (sdk.player) { sdk.player.disconnect(); sdk.player = null; sdk.device = null; } }
 document.getElementById('disconnect').onclick = () => { // he puts the record back, walks out, and only then are you logged out
-  if (!scene.manIn) { finishLogout(); return; }
+  if (!scene.manIn || travel.active) { finishLogout(); return; }
   if (busy()) { setStatus('He will leave as soon as he is free.'); }
   const steps = [], edge = HER_SPOTS.edge;
   let at = standUp(steps);
@@ -373,27 +378,45 @@ document.getElementById('disconnect').onclick = () => { // he puts the record ba
 /* ---------- search ---------- */
 const q = document.getElementById('q'), results = document.getElementById('results');
 let timer, searchSeq = 0;
-q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 350); });
+const searchCache = new Map();                                            // query -> results, so retyping or re-pressing Enter asks Spotify nothing
+q.addEventListener('input', () => { clearTimeout(timer); ++searchSeq;                                // whatever is still on its way belongs to the old text
+  if (q.value.trim().length >= 2) searchShow('Searching…', ''); else results.classList.remove('open');   // never leave the old text's results under the new text
+  timer = setTimeout(search, 700); });   // wait until typing pauses: one request per query, not per letter
 q.addEventListener('keydown', e => { if (e.key === 'Escape') results.classList.remove('open'); if (e.key === 'Enter') { clearTimeout(timer); search(); } });
 document.addEventListener('click', e => { if (!e.target.closest('.search')) results.classList.remove('open'); });
 q.addEventListener('focus', () => { if (results.children.length) results.classList.add('open'); });
 function setStatus(t){ /* the room tells the story; there is no status line */ }
 
+function searchShow(title, detail){ // one line in the results drop-down: searching, nothing found, or why it failed
+  results.innerHTML = '<div class="result"><div class="t"><b></b><span></span></div></div>';
+  results.querySelector('b').textContent = title; results.querySelector('span').textContent = detail;
+  results.classList.add('open');
+}
+function albumIdFrom(text){ // open.spotify.com/album/<id>?si=…, spotify:album:<id>, or just the 22-character id
+  const m = text.match(/album[\/:]([A-Za-z0-9]{22})/) || text.match(/^([A-Za-z0-9]{22})$/);
+  return m ? m[1] : null;
+}
 async function search(){
   const text = q.value.trim();
   if (text.length < 2) { results.classList.remove('open'); return; }
   if (!auth) { setStatus('Connect to Spotify first.'); return; }
+  const idm = albumIdFrom(text), key = idm || text.toLowerCase();
   const seq = ++searchSeq;
   setStatus('Searching Spotify…');
   let list;
   try {
-    const d = await api('/search?type=album&limit=10&q=' + encodeURIComponent(text));
-    list = d.albums.items.map(r => ({ id: r.id, uri: r.uri, title: r.name, artist: r.artists.map(a => a.name).join(', '), year: (r.release_date||'').slice(0,4),
+    let items = searchCache.get(key);                                      // a pasted album link, URI or bare id fetches exactly that album
+    if (!items) { items = idm ? [await api('/albums/' + idm, { quick: true })] : (await api('/search?type=album&limit=10&q=' + encodeURIComponent(text), { quick: true })).albums.items; searchCache.set(key, items); }
+    list = items.map(r => ({ id: r.id, uri: r.uri, title: r.name, artist: r.artists.map(a => a.name).join(', '), year: (r.release_date||'').slice(0,4),
       cover: (r.images[r.images.length-1]||{}).url, coverBig: (r.images[1]||r.images[0]||{}).url }));
-  } catch (e) { if (seq === searchSeq) setStatus('Search failed: ' + e.message); return; }
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    searchShow(idm && !/rate-limiting/.test(e.message) ? 'No album with that id' : 'Search failed', e.message);
+    setStatus('Search failed: ' + e.message); return;
+  }
   if (seq !== searchSeq) return;
   results.innerHTML = '';
-  if (!list.length) { setStatus('No albums found.'); results.classList.remove('open'); return; }
+  if (!list.length) { searchShow('No albums found', 'Try other words, or paste the album link from Spotify.'); return; }
   for (const r of list) {
     const el = document.createElement('div'); el.className = 'result'; el.tabIndex = 0;
     const have = albums.some(a => a.id === r.id);
@@ -727,8 +750,8 @@ function moodTick(now){
 }   // the cat's cushion, in front of the armchair just off the rug
 const LEAFR = i => i === 1 ? 6 : 4;                      // how far the leaves reach beyond the pot
 const NICHE = { x: -12, y: 34, w: 12, d: 44, h: 26 };          // the window niche: a recess 12 deep cut into the left wall, its floor 26 up — a seat with cushions, the window at its back
-const OBST = [
-  { x0: 0, y0: NICHE.y+4, x1: 12, y1: NICHE.y+13, pad: 5 },                          // the pile of books on the floor under the window
+const OBST_NOW = [
+  { x0: 0, y0: NICHE.y+4, x1: 12, y1: NICHE.y+13, pad: 5 },                        // the pile of books on the floor under the window
   { x0: 0, y0: TTPOS.y, x1: TTPOS.x+36, y1: TTPOS.y+30, pad: 10 },                 // record player table (closed off to the wall)
   { x0: CHAIRPOS.x-6, y0: CHAIRPOS.y-4, x1: CHAIRPOS.x+28, y1: CHAIRPOS.y+26, pad: 10 }, // armchair
   { x0: LAMP.x-2, y0: LAMP.y-2, x1: LAMP.x+6, y1: LAMP.y+6, pad: 8 },                       // floor lamp
@@ -736,6 +759,17 @@ const OBST = [
   ...PLANTS.map(([x,y],i) => ({ x0: x-LEAFR(i), y0: y-LEAFR(i), x1: x+10+LEAFR(i), y1: y+10+LEAFR(i), pad: 10 })), // pot + leaves + body width
   { x0: 0, y0: 0, x1: 180, y1: CAB.y+CAB.d, pad: 8 },                               // cabinet + back wall
 ];
+/* his room as a teenager: the same cabinet and record player, a bed in the middle, a desk with an old 386 in the front corner */
+const BED = { x: 96, y: 96, w: 60, d: 28 };                                           // headboard at the far end (x = BED.x); he sits on the long front edge
+const DESK = { x: 0, y: 144, w: 26, d: 24 };                                          // against the left wall, in front of the record player
+const OBST_PAST = [
+  { x0: 0, y0: TTPOS.y, x1: TTPOS.x+36, y1: TTPOS.y+30, pad: 10 },                 // record player table
+  { x0: BED.x, y0: BED.y, x1: BED.x+BED.w, y1: BED.y+BED.d, pad: 10 },             // bed
+  { x0: DESK.x, y0: DESK.y, x1: DESK.x+DESK.w, y1: DESK.y+DESK.d, pad: 10 },       // desk with the computer
+  { x0: 0, y0: 83, x1: 8, y1: 95, pad: 6 },                                         // the guitar against the wall
+  { x0: 0, y0: 0, x1: 180, y1: CAB.y+CAB.d, pad: 8 },                               // cabinet + back wall
+];
+let OBST = OBST_NOW;
 const AREA = { x0: 8, y0: 30, x1: 172, y1: 166 };
 let avoid = null;                                                                     // the other person, while a path is being planned: {x, y, r}
 function blocked(x, y){
@@ -804,7 +838,11 @@ const shelfPosFor = i => { // standing spot in front of spine i; moved to the ne
   if (!blocked(p.x, p.y)) return p;
   const [gx, gy] = snap(p); return { x: gx*STEP, y: gy*STEP };
 };
-const busy = () => !!(anim.cur || anim.queue.length);
+const busy = () => !!(anim.cur || anim.queue.length) || travel.active;   // while time spins nobody does anything
+const LAYOUT = { // where he sits and where he stands up to, per era
+  now:  { seat: { x: CHAIRPOS.x+4, y: CHAIRPOS.y+12 }, stand: { x: CHAIRPOS.x+11, y: CHAIRPOS.y+38 }, obst: OBST_NOW },
+  past: { seat: { x: BED.x+24, y: BED.y+BED.d-13 }, stand: { x: BED.x+31, y: BED.y+BED.d+16 }, obst: OBST_PAST },   // on the bed's front edge, shins over the side
+};
 
 // legs that take the record off the turntable and put it back in its slot; returns where he ends up
 function returnLegs(from, steps){
@@ -905,6 +943,7 @@ function drawBook(b){ // a closed book: cover block with the pages showing; stan
   box(q.x+q.w-0.6, q.y+0.5, q.z+lift+0.4, 0.6, q.d-1, q.h-0.8, [232,222,196]);             // pages, on the side
 }
 function bookAt(mx, my){ // which book is under the pointer (screen box around its block)
+  if (era === 'past') return null;
   for (const b of BOOKS) {
     if (b.taken) continue;
     const q = bookPlace(b), yf = q.y + q.d;                                      // the spine is the face towards the room (+y), for standing and lying books alike
@@ -1030,7 +1069,7 @@ volSlider.addEventListener('input', () => {
   volume.due = scene.t + VOL_GRACE; volHint.hidden = false; volHint.textContent = 'he will go and set it in a moment…';
 });
 function volumeTick(now){
-  if (!volume.due || now < volume.due || volume.trip || !scene.manIn) return;
+  if (!volume.due || now < volume.due || volume.trip || !scene.manIn || travel.active) return;
   volume.due = 0; volume.trip = true;
   const steps = [];
   const from = standUp(steps);                                                                        // (after anything already queued, he is back in his chair)
@@ -1061,13 +1100,13 @@ function firstRecord(from, pause = 0){ // he picks a record at random, puts it o
 }
 function leaveRoom(){ // logged out: everybody out, nothing on the turntable
   document.getElementById('disconnect').disabled = false;
-  scene.manIn = false; her.visible = false; her.anim.queue = []; her.anim.cur = null;
+  scene.manIn = false; her.visible = false; her.anim.queue = []; her.anim.cur = null; travel.active = false; travel.ghosts = [];
   anim.queue = []; anim.cur = null; scene.record = null; scene.armDown = false; allRecords().forEach(b => { b.taken = false; });
   scene.man.sitting = true; scene.man.x = SEAT.x; scene.man.y = SEAT.y; scene.man.hold = null;
   nowMessage('Nothing yet. Pick a record from the cabinet.');
 }
 function lampTick(now){ // once the room looks noticeably dim he gets up and switches the lamp on; in the morning, once it is clearly light, he switches it off
-  if (!scene.manIn || !scene.man.sitting || busy() || lamp.trip) return;                   // independent of her: she takes her own way through the room
+  if (era === 'past' || !scene.manIn || !scene.man.sitting || busy() || lamp.trip) return;  // (no floor lamp in his old room: the screen and the lava lamp stay on)   // independent of her: she takes her own way through the room
   const want = lamp.on ? mood.dark > 0.12 : mood.dark > 0.3;                              // he goes by how the room actually looks: once it is noticeably dim he switches on, once it is clearly light again he switches off
   if (want === lamp.on) return;
   lamp.trip = true;
@@ -1173,7 +1212,7 @@ document.getElementById('savebooks').onclick = saveBookData;
 document.getElementById('reload').onclick = () => { albums = []; save(); location.reload(); };   // owner: drop this browser's cabinet and load collection.json afresh
 function herTick(now){
   if (her.visible) { runQueue(her, her.anim, now); if (!her.anim.cur && !her.anim.queue.length) { her.visible = false; her.act = null; her.next = now + 70000 + Math.random()*110000; } return; }
-  if (!scene.man.sitting || !scene.manIn || busy() || drinkPhase(now) >= 0) return;      // she only comes in while he is settled in his chair
+  if (era === 'past' || !scene.man.sitting || !scene.manIn || busy() || drinkPhase(now) >= 0) return;      // she only comes in while he is settled in his chair (not in the past: they had not met yet)
   const candleDue = (candle.lit ? mood.dark > 0.12 : mood.dark > 0.3) !== candle.lit && now > her.candleNext;   // once the room is noticeably dim (or light again) she comes to see to the candle
   if (!candleDue && now < her.next && !herRequest) return;
   const pick = herRequest || (candleDue ? 'candle' : (scene.doze ? ['cat', 'read'] : ['cat', 'read', 'talk'])[Math.floor(Math.random()*(scene.doze ? 2 : 3))]); herRequest = null;   // she lets him sleep: no chat while he dozes
@@ -1266,8 +1305,9 @@ function drawRoom(){
   ctx.fillStyle = '#17110d'; ctx.fillRect(0,0,W,H);
   // walls
   const WH = 130;
-  poly([P(0,0,0),P(0,170,0),P(0,170,WH),P(0,0,WH)], shade(WALL,1));   // left wall (x=0)
-  poly([P(0,0,0),P(180,0,0),P(180,0,WH),P(0,0,WH)], shade(WALL2,1));  // right wall (y=0)
+  const past = look === 'past', WA = past ? [64,80,96] : WALL, WB = past ? [54,68,84] : WALL2;   // his old room: blue-grey walls
+  poly([P(0,0,0),P(0,170,0),P(0,170,WH),P(0,0,WH)], shade(WA,1));   // left wall (x=0)
+  poly([P(0,0,0),P(180,0,0),P(180,0,WH),P(0,0,WH)], shade(WB,1));  // right wall (y=0)
   // wallpaper stripes
   ctx.fillStyle = 'rgba(0,0,0,.08)';
   for (let y=10;y<170;y+=14) poly([P(0,y,0),P(0,y+5,0),P(0,y+5,WH),P(0,y,WH)],'rgba(0,0,0,.08)');
@@ -1298,10 +1338,12 @@ function drawRoom(){
     poly([P(Wx,ym-1.5,Wz0),P(Wx,ym+1.5,Wz0),P(Wx,ym+1.5,Wz1),P(Wx,ym-1.5,Wz1)], '#2c3540');
     for (let k = 1; k < 4; k++) { const z = Wz0 + (Wz1-Wz0)*k/4; poly([P(Wx,Wy0,z-1),P(Wx,Wy1,z-1),P(Wx,Wy1,z+1),P(Wx,Wy0,z+1)], '#2c3540'); } }
   });
-  drawWallRecords();
+  if (past) drawPosters(); else drawWallRecords();
+  drawClock();
   // floor planks
   for (let x=0;x<180;x+=12) poly([P(x,0,0),P(x+12,0,0),P(x+12,170,0),P(x,170,0)], shade((x/12)%2?FLOOR:FLOOR2,1));
   // rug
+  if (past) { poly([P(84,84,0),P(168,84,0),P(168,152,0),P(84,152,0)], '#2c4654'); poly([P(88,88,0),P(164,88,0),P(164,148,0),P(88,148,0)], '#365666'); return; }   // a plain blue rug under the bed
   poly([P(50,80,0),P(150,80,0),P(150,150,0),P(50,150,0)], '#7a3e3a');
   poly([P(56,86,0),P(144,86,0),P(144,144,0),P(56,144,0)], '#a85c4a');
   poly([P(66,96,0),P(134,96,0),P(134,134,0),P(66,134,0)], '#7a3e3a');
@@ -1326,6 +1368,7 @@ function drawWallRecords(){ // three sleeves in thick wooden frames, one above t
   }
 }
 function wallAt(mx, my){ // which framed record is under the pointer
+  if (era === 'past') return null;
   for (const w of FRAMED) {
     if (w.taken) continue;
     const { y0, z0 } = w, S = 12, [x0,yy0] = P(0, y0+S, z0+S), [x1,yy1] = P(0, y0, z0+S), [x3,yy3] = P(0, y0+S, z0);
@@ -1365,6 +1408,7 @@ function drawCabinet(){
   }
   // top trim; on top of the cabinet: a tiny plant, a stack of books and a small table lamp
   box(x-2,y-2,h,w+4,d+4,3, WOOD, {top:1.1});
+  if (look === 'past') { drawCabinetTopPast(); return; }
   box(x+20,y+8,h+3,8,8,6,POT); box(x+22,y+10,h+9,4,4,8,LEAF); box(x+19,y+9,h+13,5,5,3,LEAF2);
   BOOKS.filter(b => b.spot === 'cabinet' || b.spot === 'cabinet2').forEach(drawBook);   // two stacks of books on top
   { // small table lamp at the right end, lit together with the floor lamp
@@ -1443,7 +1487,7 @@ function drawTurntable(){
   ctx.fillRect(ax-1,ay-2,3,3);
   // knob
   box(x+4,y+18,27,3,3,1,[60,60,60]);
-  drawCandle();                        // on the table edge in front of the plinth, drawn last so it is not covered
+  if (look === 'now') drawCandle();    // (hers: not in his old room)   // on the table edge in front of the plinth, drawn last so it is not covered
 }
 
 const CUSH = [158,80,64], CHAIRDARK = [104,48,40];
@@ -1498,6 +1542,13 @@ function nicheClip(fn){ // draw only what shows through the niche's opening in t
 function drawNiche(){ nicheClip(drawNicheInside); }
 function drawNicheInside(){ // on the seat: a long blue cushion, a striped one, and the row of books at the far end
   const { x, y, w, d, h } = NICHE, PLY = WOOD;
+  if (look === 'past') { // back then: a plain cushion, a few cassettes and his walkman
+    box(x+0.5, y+1, h, w-1, d-2, 2.2, [92,88,112], {top:1.05});
+    [[214,70,60],[60,120,190],[230,210,90]].forEach((c, k) => box(x+2+k*0.4, y+6, h+2.2+k*0.9, 6, 4, 0.9, c, {top:1.1}));
+    box(x+3, y+28, h+2.2, 5, 7, 1.6, [60,90,150], {top:1.1}); box(x+3.5, y+29, h+3.8, 4, 3, 0.3, [30,30,34]);
+    box(-1, y-1, h-1.5, 1, d+2, 1.5, PLY, {top:1.05});
+    return;
+  }
   box(x+0.5, y+1, h, w-1, d-2, 2.2, [52,96,140], {top:1.08});               // long blue cushion filling the seat
   box(x+2, y+11.5, h+2.2, 8, 4, 3.5, [226,222,210], {top:1.1});             // a striped cushion propped against the books: her backrest
   for (let k = 0; k < 4; k++) box(x+2, y+12+k*0.9, h+5.7, 8, 0.4, 0.3, [150,150,160]);
@@ -1600,7 +1651,7 @@ function drawChairArm(){ // the near arm, layered in front of whoever sits in th
 const drink = { start: null, next: 20000 + Math.random()*20000 };           // a sip is a state, not a clock: it only starts when he is settled
 function drinkPhase(t){ return drink.start === null ? -1 : Math.min(1, (t - drink.start) / 3600); } // 0..1 during a sip, else -1
 function drinkTick(t){
-  if (reading.book) return;                                                                 // no tea while he reads
+  if (reading.book || era === 'past' || travel.active) return;                             // no tea while he reads, and none in his teenage room
   if (drink.start !== null) { if (t - drink.start >= 3600) { drink.start = null; drink.next = t + 30000 + Math.random()*25000; } return; }
   if (scene.manIn && scene.man.sitting && !busy() && !scene.doze && t >= drink.next) drink.start = t;      // never while a walk is queued, never asleep
 }
@@ -1614,7 +1665,8 @@ function drawMug(mx, my, mz, steam, full = true){
   ctx.globalAlpha = 1;
 }
 function drawMan(){
-  const m = scene.man;
+  if (look === 'past') { drawTeen(); return; }
+  const m = scene.man, O = outfit();
   const bob = m.bob;
   if (m.sitting) {
     const x = m.x, y = m.y, z = 11, t = scene.t;
@@ -1622,22 +1674,23 @@ function drawMan(){
     const sway = player.playing && !scene.doze ? Math.sin(t / 650) * 0.7 : 0; // lazy head sway to the music
     const crossed = Math.floor(t / 45000) % 2 === 1;                        // crosses and uncrosses his legs every 45 s
     const dp = drinkPhase(t);                                               // every ~40 s he takes a sip of tea
-    box(x,y-4,z,14,18,7,TROUS);                // thighs on the cushion, back to the back cushion
+    box(x,y-4,z,14,18,7,O.legs);                // thighs on the cushion, back to the back cushion
     if (crossed) {
-      box(x+1,y+13,4,5,4,7,TROUS); box(x+1,y+15,2,5,5,3,SHOE);            // left leg down
-      box(x+1,y+9,z+7,13,4,3,TROUS);                                       // right shin lying across the left knee
-      box(x-3,y+9,z+6.5,4,4.5,3,SHOE);                                     // its shoe sticking out at the side
+      box(x+1,y+13,4,5,4,7,O.legs); box(x+1,y+15,2,5,5,3,O.shoe);            // left leg down
+      box(x+1,y+9,z+7,13,4,3,O.legs);                                       // right shin lying across the left knee
+      box(x-3,y+9,z+6.5,4,4.5,3,O.shoe);                                     // its shoe sticking out at the side
     } else {
-      box(x+1,y+13,4,5,4,7,TROUS); box(x+8,y+13,4,5,4,7,TROUS);           // shins hanging in front of the seat
-      box(x+1,y+15,2,5,5,3,SHOE); box(x+8,y+15,2,5,5,3,SHOE);              // shoes
+      box(x+1,y+13,4,5,4,7,O.legs); box(x+8,y+13,4,5,4,7,O.legs);           // shins hanging in front of the seat
+      box(x+1,y+15,2,5,5,3,O.shoe); box(x+8,y+15,2,5,5,3,O.shoe);              // shoes
     }
     armSit(x-3, y, z + breath);                // far arm, drawn before the torso
-    box(x,y-6,z+7+breath,14,12,18,CARD);       // torso (knit sweater), leaning on the back cushion
-    for (let k=0;k<3;k++) box(x+2+k*4,y+5.7,z+9+breath,1,0.5,12,CARD2); // knit ribs
+    box(x,y-6,z+7+breath,14,12,18,O.top);       // torso (knit sweater), leaning on the back cushion
+    if (O.ribs) for (let k=0;k<3;k++) box(x+2+k*4,y+5.7,z+9+breath,1,0.5,12,O.arm); // knit ribs
+    else drawShirtPrint(x+4, y+6.1, z+15+breath);
     if (dp < 0 && !m.holdBook) armSit(x+14, y, z + breath);   // near arm resting, drawn after the torso
     if (m.holdBook && m.sitting) { // reading: both forearms up, the book open in front of his chest, a page turning now and then
       const b = m.holdBook, bz = z+15+breath, flip = (t % 7000) < 240;
-      box(x+13.5,y+2,z+9+breath,3,5,8,CARD2); box(x+11,y+6,bz-1,5,6,3,CARD2); box(x+9.5,y+10,bz-0.5,3,3,3,SKIN);          // near arm bent up to the book
+      box(x+13.5,y+2,z+9+breath,3,5,8,O.arm); box(x+11,y+6,bz-1,5,6,3,O.arm); box(x+9.5,y+10,bz-0.5,3,3,3,SKIN);          // near arm bent up to the book
       box(x+2,y+9.5,bz-0.6,10,5,1,b.color); box(x+2.4,y+9.8,bz+0.4,9.2,4.4,0.5,[244,238,222]); box(x+6.85,y+9.8,bz+0.9,0.3,4.4,0.25,[196,186,166]);
       if (flip) box(x+6.8,y+9.9,bz+0.9,0.4,4.2,3,[252,248,236]);
       box(x+1,y+10,bz-0.5,3,3,3,SKIN);                                                                                      // far hand holding the other side
@@ -1650,18 +1703,19 @@ function drawMan(){
       const k = dp < 0.3 ? dp/0.3 : dp < 0.75 ? 1 : 1-(dp-0.75)/0.25;   // 0 = at the armrest, 1 = at the mouth
       const hx = rest[0]+(mouth[0]-rest[0])*k, hy = rest[1]+(mouth[1]-rest[1])*k, hz = rest[2]+(mouth[2]-rest[2])*k;
       const zb = z+12+breath + k*((hz-1.5) - (z+12+breath));                 // the elbow end rises to the forearm's height
-      shearBox(x+14,y-4,zb,3,5,(z+25+breath)-zb, -2.5*k, 5*k, CARD2);        // upper arm, hinged at the shoulder, leaning toward the forearm
-      box(Math.min(x+14,hx-1),hy-2.5,hz-1.5,Math.abs(hx-1-(x+14))+3,3,2.5,CARD2); // forearm reaching to the mug
+      shearBox(x+14,y-4,zb,3,5,(z+25+breath)-zb, -2.5*k, 5*k, O.arm);        // upper arm, hinged at the shoulder, leaning toward the forearm
+      box(Math.min(x+14,hx-1),hy-2.5,hz-1.5,Math.abs(hx-1-(x+14))+3,3,2.5,O.arm); // forearm reaching to the mug
       box(hx-1,hy-1,hz-1,3,3,3,SKIN);                                       // hand
       drawMug(hx-1.5,hy-1,hz+1, false, true);
     }
   } else {
     const x = m.x-7, y = m.y-7, z = bob;
-    box(x+2,y+2,z,4,10,10,TROUS); box(x+8,y+2,z,4,10,10,TROUS);   // legs
-    box(x+2,y+9,0,4,4,3,SHOE); box(x+8,y+9,0,4,4,3,SHOE);
+    box(x+2,y+2,z,4,10,10,O.legs); box(x+8,y+2,z,4,10,10,O.legs);   // legs
+    box(x+2,y+9,0,4,4,3,O.shoe); box(x+8,y+9,0,4,4,3,O.shoe);
     (m.hold ? armHold : armStand)(x-3, y, z);                      // far arm, behind the torso
-    box(x,y,z+10,14,14,18,CARD);                                   // torso (knit sweater)
-    for (let k=0;k<3;k++) box(x+2+k*4,y+13.7,z+12,1,0.5,12,CARD2); // knit ribs
+    box(x,y,z+10,14,14,18,O.top);                                   // torso (knit sweater)
+    if (O.ribs) for (let k=0;k<3;k++) box(x+2+k*4,y+13.7,z+12,1,0.5,12,O.arm); // knit ribs
+    else drawShirtPrint(x+4, y+14.1, z+18);
     (m.hold ? armHold : armStand)(x+14, y, z);                     // near arm
     if (m.hold) {
       // record sleeve held in front
@@ -1675,20 +1729,67 @@ function drawMan(){
     head(x+2,y+2,z+28);
   }
 }
-function armSit(ax, y, z){        // upper arm down the side, forearm forward onto the thigh, hand on the knee
-  box(ax,y-4,z+12,3,5,13,CARD2);
-  box(ax,y+1,z+10,3,8,3,CARD2);
+function drawTeen(){ // him at sixteen: same poses as today, but lanky: narrow shoulders, thin arms and legs
+  const m = scene.man, O = OUTFITS.past, t = scene.t, AW = 2.2;
+  const armDown = (ax, y, z) => { box(ax,y+4.5,z+9,AW,5,14,SKIN); box(ax,y+4.2,z+22,AW+0.3,5.6,6,O.arm); };                                  // bare arm, short sleeve
+  const armHold = (ax, y, z) => { box(ax,y+5,z+19,AW,4,4,SKIN); box(ax,y+4.7,z+22.5,AW+0.3,4.6,5.5,O.arm); box(ax,y+8,z+16,AW,7,2.5,SKIN); };
+  const armRest = (ax, y, z) => {                                                              // arm straight down, leaning back a little, hand flat on the bed
+    box(ax,y-3.3,z+19,AW+0.3,4.6,6,O.arm);                                                     // sleeve
+    box(ax,y-3,z+9,AW,4,10,SKIN); box(ax,y-4.6,z+1.5,AW,4,8,SKIN);                             // upper arm, forearm angled back
+    box(ax-0.3,y-6,z+0.6,AW+0.6,5,1.4,SKIN);                                                   // hand on the blanket
+  };
+  if (m.sitting) {
+    const x = m.x, y = m.y, z = 11;
+    const breath = Math.sin(t / 2100) * 0.4, sway = player.playing && !scene.doze ? Math.sin(t / 650) * 0.7 : 0;
+    const crossed = Math.floor(t / 45000) % 2 === 1;
+    box(x+2,y-3,z,10,17,6,O.legs);                                                       // thighs on the bed's edge
+    if (crossed) {
+      box(x+3,y+13,4,3.5,3.5,7,O.legs); box(x+3,y+14.5,2,3.5,4.5,3,O.shoe);             // one leg down
+      box(x+3,y+9.5,z+6,10,3,2.5,O.legs); box(x,y+9.5,z+5.5,3.5,4,2.5,O.shoe);           // the other across the knee
+    } else {
+      box(x+3,y+13,4,3.5,3.5,7,O.legs); box(x+8.5,y+13,4,3.5,3.5,7,O.legs);             // shins over the side of the bed
+      box(x+3,y+14.5,2,3.5,4.5,3,O.shoe); box(x+8.5,y+14.5,2,3.5,4.5,3,O.shoe);
+    }
+    armRest(x+0.2, y, z + breath);                                                       // far arm
+    box(x+2.4,y-4,z+7+breath,9.2,8,18,O.top);                                            // narrow chest
+    drawShirtPrint(x+4, y+4.1, z+15+breath);
+    armRest(x+11.6, y, z + breath);                                                      // near arm
+    const dz = scene.doze ? -1.2 : 0, dx = scene.doze ? 1.5 : 0;
+    head(x+2+sway*0.6+dx, y-5, z+25+breath+Math.abs(sway)*0.4+dz);
+    if (scene.doze) { ctx.fillStyle = '#f1e4c8'; ctx.font = '9px VT323'; for (let i=0;i<2;i++){ const ph=(t/1800 + i/2)%1; const [nx,ny]=P(x+14,y-2,44+ph*16); ctx.globalAlpha=0.9*(1-ph); ctx.fillText('z', nx+ph*5, ny); } ctx.globalAlpha = 1; }
+    return;
+  }
+  const x = m.x-7, y = m.y-7, z = m.bob;
+  box(x+3.5,y+3,z,3,8,10,O.legs); box(x+7.5,y+3,z,3,8,10,O.legs);                         // thin legs
+  box(x+3.5,y+8,0,3,4,3,O.shoe); box(x+7.5,y+8,0,3,4,3,O.shoe);
+  (m.hold ? armHold : armDown)(x+0.3, y, z);                                               // far arm
+  box(x+2.5,y+3,z+10,9,8,18,O.top);                                                        // narrow chest
+  drawShirtPrint(x+4, y+11.1, z+18);
+  (m.hold ? armHold : armDown)(x+11.5, y, z);                                              // near arm
+  if (m.hold) {
+    const a = m.hold, img = coverImage(a), [sx,sy] = P(x-1, y+14, z+30);
+    ctx.save(); ctx.transform(1,0.5,0,1,sx,sy);
+    if (img.complete && img.naturalWidth) { try { ctx.drawImage(img,0,0,16,16); } catch(e){ ctx.fillStyle=a.color||'#888'; ctx.fillRect(0,0,16,16);} } else { ctx.fillStyle=a.color||'#888'; ctx.fillRect(0,0,16,16); }
+    ctx.restore();
+    box(x-1,y+13,z+15,3,2,3,SKIN); box(x+12,y+13,z+15,3,2,3,SKIN);                        // hands on the sleeve
+  }
+  head(x+2,y+1.5,z+28);
+}
+function armSit(ax, y, z){ const O = outfit();        // upper arm down the side, forearm forward onto the thigh, hand on the knee
+  box(ax,y-4,z+12,3,5,13,O.arm);
+  box(ax,y+1,z+10,3,8,3,O.arm);
   box(ax,y+8,z+9,3,4,4,SKIN);
 }
-function armHold(ax, y, z){       // upper arm down the side, forearm reaching forward to the sleeve (hands are drawn on the sleeve)
-  box(ax,y+4,z+19,3,5,9,CARD2);
-  box(ax,y+8,z+16,3,7,3,CARD2);
+function armHold(ax, y, z){ const O = outfit();       // upper arm down the side, forearm reaching forward to the sleeve (hands are drawn on the sleeve)
+  box(ax,y+4,z+19,3,5,9,O.arm);
+  box(ax,y+8,z+16,3,7,3,O.arm);
 }
-function armStand(ax, y, z){      // arm hanging down the side
-  box(ax,y+4,z+13,3,6,15,CARD2);
+function armStand(ax, y, z){ const O = outfit();      // arm hanging down the side
+  box(ax,y+4,z+13,3,6,15,O.arm);
   box(ax,y+5,z+9,3,4,4,SKIN);
 }
 function head(x,y,z){
+  if (look === 'past') { headYoung(x, y, z); return; }
   box(x,y,z,10,10,10,SKIN);                   // head
   box(x,y+9,z,10,1,3,BEARD);                  // short dark beard on the front
   box(x+9,y+1,z,1,9,3,BEARD);                 // beard along the jaw (visible side)
@@ -1711,7 +1812,15 @@ function draw(){
   // things in front, painted back to front by their floor footprints
   const m = scene.man;
   const manBox = m.sitting ? { x0: m.x+1, y0: m.y+1, x1: m.x+13, y1: m.y+18 } : { x0: m.x-6, y0: m.y-6, x1: m.x+6, y1: m.y+6 };
-  const items = [
+  const manItem = scene.manIn ? [{ box: manBox, f: () => { const a = travelManAlpha(); if (a <= 0) return; ctx.globalAlpha = a; drawMan(); ctx.globalAlpha = 1; }, man: true }] : [];
+  const items = look === 'past' ? [ // his old room
+    { box: { x0: NICHE.x, y0: NICHE.y, x1: NICHE.x+NICHE.w, y1: NICHE.y+NICHE.d }, f: drawNiche, niche: true },
+    { box: { x0: TTPOS.x, y0: TTPOS.y, x1: TTPOS.x+36, y1: TTPOS.y+32 }, f: drawTurntable },
+    { box: { x0: BED.x, y0: BED.y, x1: BED.x+BED.w, y1: BED.y+BED.d }, f: drawBed, chair: true },
+    { box: { x0: DESK.x, y0: DESK.y, x1: DESK.x+DESK.w, y1: DESK.y+DESK.d }, f: drawDesk },
+    { box: { x0: 0, y0: GUITAR.y-6, x1: GUITAR.x+4, y1: GUITAR.y+6 }, f: drawGuitar },
+    ...manItem,
+  ] : [
     { box: { x0: NICHE.x, y0: NICHE.y, x1: NICHE.x+NICHE.w, y1: NICHE.y+NICHE.d }, f: drawNiche, niche: true },
     { box: { x0: PLANTS[1][0]-14, y0: PLANTS[1][1]+4, x1: PLANTS[1][0]-2, y1: PLANTS[1][1]+12 }, f: () => BOOKS.filter(b => b.spot === 'plant').forEach(drawBook) },
     { box: { x0: 0, y0: NICHE.y+4, x1: 13, y1: NICHE.y+13 }, f: () => BOOKS.filter(b => b.spot === 'floor').forEach(drawBook) },
@@ -1721,7 +1830,7 @@ function draw(){
     { box: { x0: CHAIRPOS.x-6, y0: CHAIRPOS.y-4, x1: CHAIRPOS.x+23, y1: CHAIRPOS.y+26 }, f: drawChair, chair: true },
     { box: { x0: CHAIRPOS.x+23, y0: CHAIRPOS.y+2, x1: CHAIRPOS.x+28, y1: CHAIRPOS.y+26 }, f: drawChairArm },
     { box: { x0: CATPOS.x, y0: CATPOS.y, x1: CATPOS.x+CATPOS.w, y1: CATPOS.y+CATPOS.d }, f: scene.manIn ? drawCat : drawCushion },
-    ...(scene.manIn ? [{ box: manBox, f: drawMan, man: true }] : []),
+    ...manItem,
     ...(her.visible ? [{ box: { x0: her.x-6, y0: her.y-6, x1: her.x+6, y1: her.y+6 }, f: drawHer, her: true }] : []),
   ];
   // a is in front of b when a lies entirely at larger x or larger y (both axes point toward the viewer)
@@ -1749,6 +1858,7 @@ function draw(){
     order.push(left.splice(pick, 1)[0]);
   }
   order.forEach(i => i.f());
+  drawGhosts();                                                       // people from other years, flickering in and out while time spins
   if (volume.atPlayer) { // a little level bar above the record player while he adjusts it
     const [bx, by] = P(TTPOS.x+18, TTPOS.y+13, 44), w = 22, x0 = Math.round(bx - w/2), y0 = Math.round(by);
     ctx.fillStyle = '#2a211a'; ctx.fillRect(x0-1, y0-1, w+2, 5);
@@ -1769,7 +1879,8 @@ function draw(){
     ctx.globalAlpha = 1;
   }
   // evening: the room darkens and the lamp carries the mood with a warm pool of light
-  const dk = mood.dark, gl = lamp.glow;
+  const dk = mood.dark, past = look === 'past', gl = past ? 1 : lamp.glow;   // back then the screen and the lava lamp were always on
+  const LC = past ? '150,185,255' : '255,190,110', SC = past ? '255,120,90' : '255,205,130', SC2 = past ? '255,110,80' : '255,195,120';   // light colours: CRT blue, lava-lamp red
   if (mood.glow > 0.01) { // low sun through the window: a faint warm wash over the room, strongest near the window
     const [wx, wy] = P(WIN.x, (WIN.y0+WIN.y1)/2, (WIN.z0+WIN.z1)/2); const g = ctx.createRadialGradient(wx, wy, 10, wx, wy, 260);
     g.addColorStop(0, `rgba(255,150,80,${0.22*mood.glow})`); g.addColorStop(1, `rgba(255,150,80,${0.06*mood.glow})`);
@@ -1779,17 +1890,17 @@ function draw(){
     const shade = (0.08 + 0.62 * dk * dk) * (1 - 0.55 * mood.glow);       // dusk (0.5) is a gentle blue dimming, night (1) is properly dark; the sunset glow holds it back
     const tint = dk < 0.5 ? [40,52,92] : [40,52,92].map((v,i) => v + ([18,12,30][i]-v) * (dk-0.5)*2);   // blue at dusk, near-black at night
     const T = tint.map(v=>v|0).join(',');
-    const [lx, ly] = P(LAMP.x+2, LAMP.y+14, 0);
+    const [lx, ly] = past ? P(DESK.x+20, DESK.y+8, 0) : P(LAMP.x+2, LAMP.y+14, 0);
     const g = ctx.createRadialGradient(lx, ly, 8, lx, ly, 150);            // the pool of light opens up as the lamp warms
     g.addColorStop(0, `rgba(${T},${shade*(1 - 0.85*gl)})`); g.addColorStop(0.35, `rgba(${T},${shade*(1 - 0.45*gl)})`); g.addColorStop(1, `rgba(${T},${shade})`);
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    if (gl > 0.02) { const w = ctx.createRadialGradient(lx, ly, 2, lx, ly, 70); w.addColorStop(0, `rgba(255,190,110,${0.22*dk*gl})`); w.addColorStop(1, 'rgba(255,190,110,0)'); ctx.fillStyle = w; ctx.fillRect(0, 0, W, H); }
+    if (gl > 0.02) { const w = ctx.createRadialGradient(lx, ly, 2, lx, ly, 70); w.addColorStop(0, `rgba(${LC},${0.22*dk*gl})`); w.addColorStop(1, `rgba(${LC},0)`); ctx.fillStyle = w; ctx.fillRect(0, 0, W, H); }
     if (gl > 0.02) { // the small lamp on the cabinet makes its own little pool of light up there
       const [sx, sy] = P(CAB.x+123, CAB.y+13, CAB.h+14); const w = ctx.createRadialGradient(sx, sy, 2, sx, sy, 34);
-      w.addColorStop(0, `rgba(255,205,130,${0.5*dk*gl})`); w.addColorStop(0.5, `rgba(255,195,120,${0.18*dk*gl})`); w.addColorStop(1, 'rgba(255,190,110,0)'); ctx.fillStyle = w; ctx.fillRect(0, 0, W, H); }
-    if (mood.candle > 0.03) { const [cx, cy] = P(TTPOS.x+31, TTPOS.y+26.5, 29); const c = ctx.createRadialGradient(cx, cy, 2, cx, cy, 40); c.addColorStop(0, `rgba(255,170,90,${0.28*dk*mood.candle})`); c.addColorStop(1, 'rgba(255,170,90,0)'); ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+      w.addColorStop(0, `rgba(${SC},${0.5*dk*gl})`); w.addColorStop(0.5, `rgba(${SC2},${0.18*dk*gl})`); w.addColorStop(1, `rgba(${SC2},0)`); ctx.fillStyle = w; ctx.fillRect(0, 0, W, H); }
+    if (!past && mood.candle > 0.03) { const [cx, cy] = P(TTPOS.x+31, TTPOS.y+26.5, 29); const c = ctx.createRadialGradient(cx, cy, 2, cx, cy, 40); c.addColorStop(0, `rgba(255,170,90,${0.28*dk*mood.candle})`); c.addColorStop(1, 'rgba(255,170,90,0)'); ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
   }
-  // empty hint
+  drawTravelFx();
 }
 
 // click / hover on cabinet covers
@@ -1811,6 +1922,8 @@ const pickEl = document.getElementById('pick');
 function renderPick(){
   const a = hover;
   if (!a) { pickEl.innerHTML = '<div class="pick-empty">Hover a record or a book to see what it is. Click a record and he puts it on.</div>'; return; }
+  if (a.shirt) { pickEl.innerHTML = '<div class="t"><b></b><span></span></div>'; pickEl.querySelector('b').textContent = a.title; pickEl.querySelector('span').textContent = 'Siniestro Total · his favourite tee'; return; }
+  if (a.clock) { pickEl.innerHTML = '<div class="t"><b>Wall clock</b><span></span></div>'; pickEl.querySelector('span').textContent = era === 'now' ? 'Click: back in time' : 'Click: back to the future'; return; }
   pickEl.innerHTML = '<img alt=""><div class="t"><b></b><span></span><span></span></div>';
   const img = pickEl.querySelector('img'); if (a.cover) img.src = a.cover; else if (a.book) { img.style.background = `rgb(${a.color.join(',')})`; }
   pickEl.querySelector('b').textContent = a.title;
@@ -1841,19 +1954,288 @@ function onSleeve(mx, my){ // the sleeve leaning against the record player's tab
   return u >= 0 && u <= 15 && v >= 0 && v <= 15;
 }
 function onMug(mx, my){ // the mug standing on the armrest
-  if (drinkPhase(scene.t) >= 0) return false;
+  if (era === 'past' || drinkPhase(scene.t) >= 0) return false;
   const [sx, sy] = P(CHAIRPOS.x+25.5, CHAIRPOS.y+16, 19.5);
   return Math.abs(mx - sx) <= 4 && Math.abs(my - sy) <= 5;
 }
-function sipNow(){ if (scene.man.sitting && !busy() && drinkPhase(scene.t) < 0) { drink.start = scene.t; setStatus('A sip of tea.'); } }
-canvas.addEventListener('mousemove', e => { const [x,y]=canvasPos(e); const i=slotAt(x,y), w = i < 0 ? wallAt(x,y) : null, bk = i < 0 && !w ? bookAt(x,y) : null, sl = i < 0 && !w && !bk && onSleeve(x,y); setHover(i>=0?albums[i]:(w || bk || (sl ? scene.record : null))); if (bk) lookupBook(bk); const top = i < 0 && !w && !bk && onCabinetTop(x,y); hoverTop = top; canvas.style.cursor = (i>=0 || w || bk || top || onTurntable(x,y) || onMug(x,y)) ? 'pointer' : 'default'; });
+function sipNow(){ if (era === 'now' && scene.man.sitting && !busy() && drinkPhase(scene.t) < 0) { drink.start = scene.t; setStatus('A sip of tea.'); } }
+canvas.addEventListener('mousemove', e => { const [x,y]=canvasPos(e); if (onClock(x,y)) { setHover(CLOCK_ITEM); hoverTop = false; canvas.style.cursor = travel.active ? 'default' : 'pointer'; return; } if (onTeen(x,y)) { setHover(SHIRT_ITEM); hoverTop = false; canvas.style.cursor = 'default'; return; } const i=slotAt(x,y), w = i < 0 ? wallAt(x,y) : null, bk = i < 0 && !w ? bookAt(x,y) : null, sl = i < 0 && !w && !bk && onSleeve(x,y); setHover(i>=0?albums[i]:(w || bk || (sl ? scene.record : null))); if (bk) lookupBook(bk); const top = i < 0 && !w && !bk && onCabinetTop(x,y); hoverTop = top; canvas.style.cursor = (i>=0 || w || bk || top || onTurntable(x,y) || onMug(x,y)) ? 'pointer' : 'default'; });
 canvas.addEventListener('mouseleave', () => { setHover(null); hoverTop = false; });
 document.addEventListener('pointerdown', () => { // browsers only let the player make sound after a tap: use the first one to unlock it, and resume if a record was waiting for that
   if (!sdk.player) return;
   if (!sdk.activated) { sdk.activated = true; sdk.player.activateElement().catch(() => { sdk.activated = false; }); }
 }, { passive: true });
-canvas.addEventListener('click', e => { if (!scene.manIn) return; const [x,y]=canvasPos(e); const i=slotAt(x,y); const w = i < 0 ? wallAt(x,y) : null, bk = i < 0 && !w ? bookAt(x,y) : null; if (i>=0) selectAlbum(i); else if (w) selectRecord(w); else if (bk) readBook(bk); else if (onCabinetTop(x,y)) playRandom(); else if (onMug(x,y)) sipNow(); else if (onTurntable(x,y)) togglePlayback(); });
+canvas.addEventListener('click', e => { if (!scene.manIn || travel.active) return; const [x,y]=canvasPos(e); if (onClock(x,y)) { startTravel(); return; } const i=slotAt(x,y); const w = i < 0 ? wallAt(x,y) : null, bk = i < 0 && !w ? bookAt(x,y) : null; if (i>=0) selectAlbum(i); else if (w) selectRecord(w); else if (bk) readBook(bk); else if (onCabinetTop(x,y)) playRandom(); else if (onMug(x,y)) sipNow(); else if (onTurntable(x,y)) togglePlayback(); });
 
+/* ---------- the wall clock: click it and the room spins back to his teenage room (and forward again) ---------- */
+const CLOCK = { y: 20, z: 104, r: 8, depth: 1.5 };                              // on the left wall, in the back corner above the cabinet's end
+const CLOCK_ITEM = { clock: true, title: 'Wall clock', tracks: [] };
+const TRAVEL_MS = 5200;
+const travel = { active: false, start: 0, dir: -1, swapped: false, ghosts: [] };
+const OUTFITS = {
+  now:  { top: CARD, arm: CARD2, legs: TROUS, shoe: SHOE, ribs: true },          // knit sweater
+  past: { top: [204,158,56], arm: [188,144,50], legs: [66,90,132], shoe: [26,24,24], ribs: false },   // mustard Siniestro Total tee, jeans, boots
+};
+const outfit = () => OUTFITS[look];
+function travelProgress(){ return travel.active ? Math.min(1, (scene.t - travel.start) / TRAVEL_MS) : 1; }
+function travelManAlpha(){ // he fades out as time starts spinning, and the other him fades in at the end
+  if (!travel.active) return 1;
+  const p = travelProgress();
+  return p < 0.22 ? 1 - p/0.22 : p > 0.8 ? (p - 0.8) / 0.2 : 0;
+}
+function clockMinutes(){
+  const d = new Date(); let m = d.getHours()*60 + d.getMinutes() + d.getSeconds()/60;
+  if (travel.active) { const p = travelProgress(), e = p < 0.5 ? 2*p*p : 1 - Math.pow(-2*p + 2, 2) / 2; m += travel.dir * e * 720 * 8; }   // whole turns of twelve hours, so the hands land back on the real time
+  return m;
+}
+function wallPlane(x, y, z, fn){ // draw in the plane of the left wall: u runs along +y, v up
+  const [ox, oy] = P(x, y, z); ctx.save(); ctx.transform(-1, 0.5, 0, -1, ox, oy); fn(); ctx.restore();
+}
+function drawClock(){
+  const { y, z, r, depth } = CLOCK, hov = hover === CLOCK_ITEM && !travel.active, m = clockMinutes();
+  wallPlane(0, y, z, () => { ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.beginPath(); ctx.arc(-1, -1, r + 0.5, 0, Math.PI*2); ctx.fill(); });   // shadow on the wall
+  wallPlane(depth*0.5, y, z, () => { ctx.fillStyle = shade(WOODD, 1); ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI*2); ctx.fill(); });     // the case's edge
+  wallPlane(depth, y, z, () => {
+    ctx.fillStyle = shade(WOOD, hov ? 1.15 : 1); ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI*2); ctx.fill();                                 // wooden rim
+    ctx.fillStyle = hov ? '#fff6df' : '#eee2c6'; ctx.beginPath(); ctx.arc(0, 0, r - 1.6, 0, Math.PI*2); ctx.fill();                           // face
+    ctx.fillStyle = '#3a2c20';
+    for (let k = 0; k < 12; k++) { const a = k / 12 * Math.PI * 2, rr = r - 2.6, s = k % 3 ? 0.6 : 1; ctx.fillRect(-Math.sin(a)*rr - s/2, Math.cos(a)*rr - s/2, s, s); }
+    const hand = (a, len, w, c) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-Math.sin(a)*len, Math.cos(a)*len); ctx.stroke(); };   // viewer's right is -u
+    hand(((m / 60) % 12) / 12 * Math.PI * 2, r * 0.45, 1, '#2a1f16');                                                                          // hour hand
+    hand((m % 60) / 60 * Math.PI * 2, r * 0.75, 0.7, '#2a1f16');                                                                               // minute hand
+    ctx.fillStyle = '#b0482e'; ctx.fillRect(-0.5, -0.5, 1, 1);
+  });
+}
+function onClock(mx, my){
+  const [ox, oy] = P(CLOCK.depth, CLOCK.y, CLOCK.z), u = ox - mx, v = 0.5*u - (my - oy);
+  return u*u + v*v <= (CLOCK.r + 1) * (CLOCK.r + 1);
+}
+function clearScene(){ // everything stops where it is: the record goes back, she is gone, the book and the tea are put away
+  if (volume.due) { applyVolume(volume.wanted); volume.due = 0; }
+  volume.trip = false; volume.atPlayer = false; volHint.hidden = true; lamp.trip = false;
+  anim.queue = []; anim.cur = null;
+  her.visible = false; her.anim.queue = []; her.anim.cur = null; her.pose = null; her.crouch = 0; her.reach = 0; her.blow = 0; her.hold = null; talk.until = 0;
+  if (player.album || player.playing) audioStop();
+  scene.record = null; scene.armDown = false; scene.runout = 0; scene.doze = false;
+  allRecords().forEach(b => { b.taken = false; }); BOOKS.forEach(b => { b.taken = false; });
+  reading.book = null; scene.man.hold = null; scene.man.holdBook = null; drink.start = null;
+  nowMessage(era === 'now' ? 'Going back in time…' : 'Back to the future…');
+}
+function setEra(e){ // swap rooms: his cabinet of that time, where he sits, what is in the way
+  if (e === era) return;
+  save();                                                                        // the cabinet we leave stays as it was
+  era = e; look = e;
+  const L = LAYOUT[e]; OBST = L.obst; Object.assign(SEAT, L.seat); POS.stand = { ...L.stand };
+  albums = readStore(e); albums.forEach(a => { a.taken = false; coverImage(a); }); sortAlbums();
+  setHover(null); renderShelf();
+  if (auth && (!isOwner || !albums.length)) loadSharedCollection();              // guests always get the published list; the owner gets it on a browser that has none yet
+}
+function startTravel(){
+  if (travel.active || !scene.manIn) return;
+  clearScene();
+  travel.active = true; travel.start = scene.t; travel.dir = era === 'now' ? -1 : 1; travel.swapped = false; travel.ghosts = [];
+  setHover(null);
+  playRewind(TRAVEL_MS, travel.dir);
+}
+const GHOST_LOOKS = [ // people who lived in this room over the years: hair, top, legs
+  [[60,40,28],[180,60,50],[50,50,70]], [[220,200,150],[90,140,170],[40,40,44]], [[30,26,24],[230,200,80],[70,80,120]], [[150,90,50],[110,80,130],[90,70,50]],
+  [[200,200,200],[70,110,80],[60,60,64]], [[90,60,40],[240,236,228],[140,40,50]], [[20,20,22],[60,60,66],[30,30,34]], [[170,110,60],[200,120,170],[60,90,130]],
+];
+function spawnGhost(now){
+  for (let k = 0; k < 8; k++) {
+    const x = AREA.x0 + Math.random() * (AREA.x1 - AREA.x0), y = AREA.y0 + 10 + Math.random() * (AREA.y1 - AREA.y0 - 10);
+    if (blocked(x, y)) continue;
+    travel.ghosts.push({ x, y, born: now, life: 300 + Math.random()*700, look: GHOST_LOOKS[Math.floor(Math.random()*GHOST_LOOKS.length)], tall: Math.random() < 0.25 ? -5 : 0, lean: Math.random() < 0.5 });
+    return;
+  }
+}
+function travelTick(now){
+  if (!travel.active) { look = era; return; }
+  const p = (now - travel.start) / TRAVEL_MS;
+  if (p >= 0.5 && !travel.swapped) { // the middle of the spin: the room changes
+    travel.swapped = true; setEra(era === 'now' ? 'past' : 'now');
+    const m = scene.man; m.sitting = true; m.x = SEAT.x; m.y = SEAT.y; m.hold = null; m.holdBook = null;
+  }
+  look = p > 0.36 && p < 0.64 && Math.random() < 0.5 ? (era === 'now' ? 'past' : 'now') : era;   // around the middle both rooms flicker through each other
+  const s = Math.sin(Math.PI * Math.min(1, Math.max(0, p)));
+  if (travel.ghosts.length < 14 && Math.random() < s * 0.3) spawnGhost(now);
+  travel.ghosts = travel.ghosts.filter(g => now - g.born < g.life);
+  if (p >= 1) { travel.active = false; travel.ghosts = []; look = era; arrive(); }
+}
+function arrive(){ // the other him sits there; after a moment he gets up and puts a record on
+  const m = scene.man; m.sitting = true; m.x = SEAT.x; m.y = SEAT.y; m.facing = 1;
+  const steps = [wait(1800, () => {})];
+  if (albums.length) { const from = standUp(steps); fetchLegs(albums[Math.floor(Math.random() * albums.length)], from, steps); sitDown(POS.tt, steps); }
+  else nowMessage('Nothing yet. Pick a record from the cabinet.');
+  anim.queue = steps;
+}
+function drawGhosts(){
+  for (const g of travel.ghosts) {
+    const k = (scene.t - g.born) / g.life, a = Math.sin(Math.PI * Math.min(1, Math.max(0, k))) * 0.55;
+    if (a <= 0.01) continue;
+    const [HAIR, TOP, LEGS] = g.look, x = g.x - 7, y = g.y - 7, t = g.tall;
+    ctx.globalAlpha = a;
+    box(x+2,y+2,0,4,10,10-t*0.4,LEGS); box(x+8,y+2,0,4,10,10-t*0.4,LEGS);
+    box(x-3,y+4,13-t,3,6,15,TOP);
+    box(x,y,10-t,14,14,18,TOP);
+    box(x+14,y+4,13-t,3,6,15,TOP);
+    box(x+2,y+2,28-t,10,10,10,SKIN);
+    box(x+1,y+1,36-t,12,12,3,HAIR); box(x+1,y+1,g.lean ? 26-t : 31-t,3,12,7,HAIR);
+    ctx.globalAlpha = 1;
+  }
+}
+function drawTravelFx(){
+  if (!travel.active) return;
+  const p = travelProgress(), s = Math.sin(Math.PI * p);
+  ctx.fillStyle = `rgba(150,110,60,${0.3*s})`; ctx.fillRect(0, 0, W, H);                                    // old-photo sepia
+  for (let i = 0; i < 4; i++) if (Math.random() < s) { // tape wobble: bands of the picture slip sideways
+    const y = Math.random()*H | 0, h = 2 + Math.random()*10 | 0, dx = Math.round((Math.random() - 0.5) * 16 * s);
+    ctx.drawImage(canvas, 0, y, W, h, dx, y, W, h);
+  }
+  ctx.fillStyle = `rgba(0,0,0,${0.2*s})`; for (let y = 0; y < H; y += 2) ctx.fillRect(0, y, W, 1);           // scanlines
+  ctx.fillStyle = `rgba(255,255,255,${0.12*s})`; ctx.fillRect(0, ((scene.t/5) % (H + 40)) - 20, W, 12);       // a tracking bar rolling down
+  ctx.fillStyle = 'rgba(255,255,255,.55)'; for (let i = 0; i < 320*s; i++) ctx.fillRect(Math.random()*W | 0, Math.random()*H | 0, 1, 1);   // snow
+  const f = Math.max(0, 1 - Math.abs(p - 0.5) * 10); if (f > 0) { ctx.fillStyle = `rgba(255,248,230,${0.85*f})`; ctx.fillRect(0, 0, W, H); }   // a flash as the room changes
+  if ((scene.t % 900) < 600) { ctx.fillStyle = '#f1e4c8'; ctx.font = '16px VT323'; ctx.fillText(travel.dir < 0 ? '◀◀ REW' : 'FF ▶▶', 10, 20); }
+}
+function playRewind(ms, dir){ // a tape spinning: a warbling squeal that sweeps up (rewind) or down (fast forward)
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    if (!crackle.ctx) crackle.ctx = new AC();
+    const ac = crackle.ctx; if (ac.state === 'suspended') ac.resume();
+    const t = ac.currentTime, end = t + ms/1000;
+    const o = ac.createOscillator(), lfo = ac.createOscillator(), lg = ac.createGain(), bp = ac.createBiquadFilter(), g = ac.createGain();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(dir < 0 ? 180 : 900, t); o.frequency.exponentialRampToValueAtTime(dir < 0 ? 900 : 180, end);
+    lfo.frequency.value = 9; lg.gain.value = 40; lfo.connect(lg); lg.connect(o.frequency);
+    bp.type = 'bandpass'; bp.frequency.value = 1200; bp.Q.value = 0.8;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.05, t + 0.3); g.gain.setValueAtTime(0.05, end - 0.6); g.gain.exponentialRampToValueAtTime(0.0001, end);
+    o.connect(bp); bp.connect(g); g.connect(ac.destination); o.start(t); lfo.start(t); o.stop(end + 0.05); lfo.stop(end + 0.05);
+    playCrackle(Math.min(ms, 4000));
+  } catch (e) {}
+}
+/* ---------- his room as a teenager ---------- */
+function drawPosters(){ // two posters taped to the left wall where the framed playlists hang today
+  const poster = (y0, z0, w, h, fn) => wallPlane(0.2, y0 + w, z0 + h, () => { ctx.transform(-1, 0, 0, -1, 0, 0); fn(w, h); });   // from the top-left corner: u to the viewer's right, v down
+  poster(100, 46, 22, 34, (w, h) => {
+    ctx.fillStyle = '#1c1820'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#e8d696'; ctx.beginPath(); ctx.arc(w/2, h*0.62, 7, 0, Math.PI*2); ctx.fill();                       // a big pale moon
+    ctx.fillStyle = '#1c1820'; ctx.beginPath(); ctx.arc(w/2 + 3, h*0.66, 6, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = '#c8433a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(3, 9); ctx.lineTo(8, 6); ctx.lineTo(12, 10); ctx.lineTo(16, 5); ctx.lineTo(19, 8); ctx.stroke();   // jagged red logo
+    ctx.fillStyle = '#d8d0c0'; ctx.fillRect(4, 2, 14, 1);
+  });
+  poster(128, 56, 20, 26, (w, h) => {
+    ctx.fillStyle = '#7a2a44'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#f1e4c8'; ctx.beginPath();
+    for (let k = 0; k < 10; k++) { const a = -Math.PI/2 + k * Math.PI / 5, r = k % 2 ? 3 : 7.5; ctx.lineTo(w/2 + Math.cos(a)*r, h*0.55 + Math.sin(a)*r); }
+    ctx.closePath(); ctx.fill();                                                                                       // a white star
+    ctx.fillStyle = '#16141a'; ctx.fillRect(2, 3, w - 4, 3);
+  });
+  for (const [y, z] of [[101,79],[121,79],[129,81],[147,81]]) box(0, y, z, 0.4, 1, 1, [210,210,200]);                 // bits of tape
+}
+function drawCabinetTopPast(){ // a boombox, a stack of tapes and a lava lamp
+  const { x, y, h } = CAB;
+  box(x+30, y+6, h+3, 30, 9, 13, [46,46,50], {top:1.1});                                     // boombox
+  box(x+32, y+15, h+5, 8, 0.4, 8, [22,22,24]); box(x+50, y+15, h+5, 8, 0.4, 8, [22,22,24]);  // speakers
+  box(x+34.5, y+15.3, h+7.5, 3, 0.3, 3, [70,70,76]); box(x+52.5, y+15.3, h+7.5, 3, 0.3, 3, [70,70,76]);
+  box(x+41.5, y+15, h+7, 7, 0.4, 4, [96,96,104]);                                            // tape deck
+  box(x+34, y+9, h+16, 22, 2, 1.2, [80,80,86]);                                              // handle
+  [[214,70,60],[60,120,190],[230,210,90],[90,160,90],[200,200,200]].forEach((c, k) => box(x+76 + (k%2)*0.6, y+7, h+3 + k*1.4, 9, 6, 1.4, c, {top:1.1}));   // tapes
+  const lx = x+120, ly = y+10, t = scene.t;                                                  // lava lamp
+  box(lx, ly, h+3, 6, 6, 4, [150,150,162], {top:1.1});
+  box(lx+1, ly+1, h+7, 4, 4, 11, [210,70,60], {top:1.1});
+  box(lx+1.6, ly+1.6, h+8 + 7*(0.5+0.5*Math.sin(t/2300)), 2.6, 2.6, 2, [255,170,80]);       // blobs rising and sinking
+  box(lx+1.8, ly+1.8, h+8 + 7*(0.5+0.5*Math.sin(t/1700 + 2)), 2.2, 2.2, 1.6, [255,190,100]);
+  box(lx+1.5, ly+1.5, h+18, 3, 3, 2, [150,150,162], {top:1.1});
+  const [sx, sy] = P(lx+3, ly+3, h+12), g = ctx.createRadialGradient(sx, sy, 1, sx, sy, 14);
+  g.addColorStop(0, 'rgba(255,120,80,.35)'); g.addColorStop(1, 'rgba(255,120,80,0)'); ctx.fillStyle = g; ctx.fillRect(sx-14, sy-14, 28, 28);
+}
+function drawBed(){ // a single bed: dark frame, headboard at the far end, a plaid blanket hanging over the front
+  const { x, y, w, d } = BED, FRAME = [70,46,34], PLAID = [120,40,44], PLAID2 = [60,28,34];
+  box(x, y, 0, 3, d, 22, FRAME, {top:1.1});                                                  // headboard
+  box(x+3, y, 0, w-6, d, 7, FRAME);                                                          // frame
+  box(x+3, y+0.5, 7, w-6, d-1, 4, [226,222,210], {top:1.05});                                // mattress
+  box(x+4, y+2, 11, 11, d-4, 3, [240,238,230], {top:1.1});                                   // pillow
+  box(x+17, y, 10.5, w-20, d, 1.5, PLAID, {top:1.05});                                       // blanket
+  box(x+17, y+d, 4, w-20, 0.6, 8, PLAID);                                                    // hanging over the front edge
+  for (let k = 3; k < w-20; k += 6) { box(x+17+k, y, 12, 1.2, d, 0.1, PLAID2); box(x+17+k, y+d+0.6, 4, 1.2, 0.1, 8, PLAID2); }   // plaid stripes
+  for (let k = 4; k < d; k += 7) box(x+17, y+k, 12, w-20, 1.2, 0.1, PLAID2);
+  box(x+w-3, y, 0, 3, d, 13, FRAME, {top:1.1});                                              // footboard
+}
+function drawDesk(){ // a desk against the left wall with a beige 386: flat case, CRT on top, keyboard in front
+  const { x, y, w, d } = DESK, BEIGE = [214,204,178], BEIGE2 = [196,186,160], t = scene.t;
+  box(x, y, 0, w, d, 20, [120,100,82], {top:1.1});                                           // desk
+  box(x+w-1, y+2, 2, 1, d-4, 14, [100,82,66]);                                               // a drawer front
+  box(x+1, y+2, 20, 15, 20, 5, BEIGE, {top:1.05});                                           // desktop case
+  box(x+16, y+5, 21.5, 0.3, 7, 0.8, [40,40,44]);                                             // floppy slot
+  box(x+16, y+15, 22, 0.3, 1, 1, [90,230,90]); box(x+16, y+17, 22, 0.3, 1, 1, (t % 1400) < 200 ? [240,200,60] : [90,70,30]);   // power and disk lights
+  box(x+1, y+6, 25, 5, 12, 10, BEIGE2);                                                      // the CRT's back
+  box(x+4, y+4, 25, 10, 16, 13, BEIGE, {top:1.05});                                          // monitor
+  const sx = x+14.05, q = (yy, zz) => P(sx, yy, zz);
+  poly([q(y+5.5, 27), q(y+18.5, 27), q(y+18.5, 36.5), q(y+5.5, 36.5)], '#0c1a10');           // the screen, facing the room
+  const lines = [9, 6, 11, 4, 8];
+  lines.forEach((n, i) => { const zz = 35.2 - i*1.6; poly([q(y+6.5, zz), q(y+6.5+n, zz), q(y+6.5+n, zz-0.7), q(y+6.5, zz-0.7)], 'rgba(120,230,120,.8)'); });   // a few lines of text
+  if ((t % 1000) < 550) { const zz = 35.2 - lines.length*1.6; poly([q(y+6.5, zz), q(y+7.6, zz), q(y+7.6, zz-0.7), q(y+6.5, zz-0.7)], '#9cf09c'); }   // blinking cursor
+  box(x+18, y+3, 20, 6, 18, 1.2, BEIGE, {top:1.05});                                         // keyboard
+  for (let k = 0; k < 3; k++) box(x+18.6 + k*1.8, y+4, 21.2, 1, 16, 0.2, BEIGE2);
+}
+function drawShirtPrint(x, y, z){ // Siniestro Total, "Ante todo mucha calma": too small for letters, so two lines of red and black lettering with a black picture between
+  const R = [196,40,36], K = [30,28,30];
+  box(x-0.5, y, z+5, 7, 0.3, 1.2, R);                                    // the band's name across the top
+  for (let k = 0; k < 4; k++) box(x+k*1.7, y+0.1, z+5.3, 0.6, 0.3, 0.6, OUTFITS.past.top);   // gaps between the letters
+  box(x+1, y, z+1.6, 4, 0.3, 2.8, K);                                     // the picture
+  box(x+1.8, y+0.1, z+2.4, 2.4, 0.3, 1.2, R);
+  box(x-0.5, y, z, 7, 0.3, 0.9, K);                                       // the slogan underneath
+}
+const SHIRT_ITEM = { shirt: true, title: 'Ante todo mucha calma', tracks: [] };
+function onTeen(mx, my){ // the pointer on him, in his old room
+  if (era !== 'past' || !scene.manIn || travel.active) return false;
+  const m = scene.man, [sx, sy] = m.sitting ? P(m.x+7, m.y, 30) : P(m.x, m.y, 22);
+  return Math.abs(mx - sx) <= 8 && Math.abs(my - sy) <= 13;
+}
+function headYoung(x, y, z){ // a teenager's head, smaller than his grown-up one: long straight black hair, and a long silver triangle hanging from his ear
+  x += 1; y += 1;                                                                             // 8 wide instead of 10, centred where the grown-up head sits
+  const HAIR = [50,34,26], HAIR2 = [68,47,34];                                                // very dark brown
+  box(x+0.5, y-1, z-3, 7, 4.5, 12, HAIR);                                                     // hair down the back, to the shoulders
+  box(x, y, z, 8, 8, 9, SKIN);                                                                // face
+  if (talking()) { const open = speaker() === 'him' && (scene.t % 480) < 260; box(x+2,y+7.6,z+1.6,4,0.6, open ? 1.4 : 0.8,[196,120,110]); }
+  else if (whistling()) box(x+3.2,y+7.6,z+1.6,1.6,1.4,1.8,[214,160,128]);
+  else box(x+2.5,y+7.5,z+2,3,1,0.7,[160,110,100]);
+  const eh = scene.doze ? 0.3 : (scene.t % 4700) < 130 ? 0.35 : 1.3;
+  box(x+1.8,y+7.6,z+5,1.3,0.6,eh,[40,30,28]); box(x+4.9,y+7.6,z+5,1.3,0.6,eh,[40,30,28]);     // eyes
+  box(x-0.5, y-0.5, z+8, 9, 9, 1.8, HAIR, {top:1.15});                                        // top, parted in the middle
+  box(x+3.8, y+1, z+9.7, 0.4, 7, 0.2, HAIR2);
+  box(x+7.2, y, z-2, 1.3, 5.5, 11, HAIR2);                                                    // falling down the visible side, over the ear
+  box(x, y+7.2, z-1, 1.4, 1.1, 10, HAIR); box(x+6.6, y+7.2, z-1, 1.4, 1.1, 10, HAIR);         // long strands framing the face
+  const e = (yy, zz) => P(x+8.6, yy, zz);                                                     // the earring, in front of the hair
+  ctx.fillStyle = '#8a9098'; const [rx, ry] = e(y+5.6, z+3); ctx.fillRect(Math.round(rx), Math.round(ry), 1, 1);   // the small ring
+  poly([e(y+4.8, z+2.4), e(y+6.4, z+2.4), e(y+5.6, z-4.4)], '#cdd4dc');                       // long triangle pointing down
+  poly([e(y+4.8, z+2.4), e(y+5.4, z+2.4), e(y+5.6, z-4.4)], '#f4f8fc');                       // its bright edge
+}
+const GUITAR = { x: 4, y: 89 };                                                                    // standing on the floor in the back-left corner, leaning against the left wall
+function drawGuitar(){ // his electric guitar, leaning flat against the wall (in the wall's plane), the top tipped a little towards the window
+  const RED = '#a5262f', RED2 = '#5e1218', NECK = '#7a5232', K = 1.2;
+  const shape = (fill, details) => {
+    ctx.rotate(-0.12); ctx.scale(K, K);                                                     // v runs up the guitar
+    ctx.fillStyle = fill;
+    ctx.beginPath(); ctx.ellipse(0, 8, 8, 7.6, 0, 0, Math.PI*2); ctx.fill();                 // lower bout
+    ctx.beginPath(); ctx.ellipse(-0.4, 17, 6, 5.6, 0, 0, Math.PI*2); ctx.fill();             // upper bout
+    ctx.beginPath(); ctx.moveTo(2.5, 18); ctx.lineTo(6.5, 25); ctx.lineTo(4.6, 17); ctx.closePath(); ctx.fill();   // the horn
+    if (!details) return;
+    ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.beginPath(); ctx.ellipse(-4.5, 9, 1.4, 5, 0.1, 0, Math.PI*2); ctx.fill();   // gloss
+    ctx.fillStyle = '#ece6d8'; ctx.beginPath(); ctx.moveTo(-2, 3.2); ctx.lineTo(4.5, 5); ctx.lineTo(3.4, 18); ctx.lineTo(-2, 19.5); ctx.closePath(); ctx.fill();   // pickguard
+    ctx.fillStyle = '#262222'; ctx.fillRect(-1.6, 12.5, 3.4, 1.6); ctx.fillRect(-1.6, 8.4, 3.4, 1.6);   // pickups
+    ctx.fillStyle = '#b8bcc0'; ctx.fillRect(-1.8, 4.2, 3.8, 1.2);                            // bridge
+    ctx.fillStyle = '#d8d0b0'; ctx.fillRect(-5.4, 5, 1.3, 1.3); ctx.fillRect(-4.4, 2.6, 1.3, 1.3);   // knobs
+    ctx.fillStyle = NECK; ctx.fillRect(-1.3, 21, 2.6, 15);                                   // neck
+    ctx.fillStyle = '#d8d0b0'; for (let v = 23; v < 36; v += 2.4) ctx.fillRect(-1.3, v, 2.6, 0.35);   // frets
+    ctx.fillStyle = '#1e1a1a'; ctx.beginPath(); ctx.moveTo(-1.6, 36); ctx.lineTo(1.8, 36); ctx.lineTo(2.6, 42.5); ctx.lineTo(-2.2, 42); ctx.closePath(); ctx.fill();   // headstock
+    ctx.fillStyle = '#c8ccd0'; for (let k = 0; k < 3; k++) { ctx.fillRect(-3.2, 37.2 + k*1.7, 1.1, 1.1); ctx.fillRect(2.4, 37.5 + k*1.7, 1.1, 1.1); }   // tuners
+    ctx.strokeStyle = 'rgba(235,235,235,.75)'; ctx.lineWidth = 0.3; ctx.beginPath(); for (const u of [-0.7, 0, 0.7]) { ctx.moveTo(u, 4.6); ctx.lineTo(u, 36); } ctx.stroke();   // strings
+  };
+  ellipse(GUITAR.x + 1, GUITAR.y, 0.2, 7, 'rgba(0,0,0,.2)');                                 // a little shadow on the floor
+  wallPlane(GUITAR.x - 1.8, GUITAR.y, 0, () => shape(RED2, false));                        // the body's edge, towards the wall
+  wallPlane(GUITAR.x, GUITAR.y, 0, () => shape(RED, true));
+}
 function loop(now){
   scene.t = now;
   stepAnim(now);
@@ -1862,6 +2244,7 @@ function loop(now){
   lampTick(now);
   dozeTick(now);
   readTick(now);
+  travelTick(now);
   moodTick(now);
   updateRain(now);
   whistleTick(now);
